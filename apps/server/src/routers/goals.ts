@@ -1,10 +1,14 @@
 import express from "express";
 import prisma from "../db/index.js";
+import { requireAuth, requireSelf } from "../middleware/auth.js";
 
 const router:express.Router = express.Router();
 
+// Every goals/exercise route requires a valid JWT; users can only access their own data.
+router.use(requireAuth);
+
 // Get user's goal data
-router.get("/:userId", async (req, res) => {
+router.get("/:userId", requireSelf, async (req, res) => {
 	try {
 		const userId = parseInt(req.params.userId);
 
@@ -26,8 +30,9 @@ router.get("/:userId", async (req, res) => {
 // Save or update user's goal data
 router.post("/save", async (req, res) => {
 	try {
+		// userId always comes from the verified token, never from the request body.
+		const userId = req.userId!;
 		const {
-			userId,
 			goal,
 			gender,
 			age,
@@ -49,11 +54,6 @@ router.post("/save", async (req, res) => {
 			exerciseRecommendation,
 			goalTimeline,
 		} = req.body;
-
-		// Validate required fields
-		if (!userId) {
-			return res.status(400).json({ error: "User ID is required" });
-		}
 
 		// Check if goal data already exists for this user
 		const existingGoal = await prisma.userGoalDetail.findUnique({
@@ -129,7 +129,7 @@ router.post("/save", async (req, res) => {
 });
 
 // Delete user's goal data
-router.delete("/:userId", async (req, res) => {
+router.delete("/:userId", requireSelf, async (req, res) => {
 	try {
 		const userId = parseInt(req.params.userId);
 
@@ -147,8 +147,8 @@ router.delete("/:userId", async (req, res) => {
 // Save exercise session data
 router.post("/exercise/save", async (req, res) => {
 	try {
+		const userId = req.userId!;
 		const {
-			userId,
 			exerciseType,
 			repsCompleted,
 			duration,
@@ -156,8 +156,13 @@ router.post("/exercise/save", async (req, res) => {
 		} = req.body;
 
 		// Validate required fields
-		if (!userId || !exerciseType || duration === undefined) {
-			return res.status(400).json({ error: "Missing required fields" });
+		if (
+			typeof exerciseType !== "string" ||
+			typeof duration !== "number" ||
+			!Number.isFinite(duration) ||
+			duration < 0
+		) {
+			return res.status(400).json({ error: "Missing or invalid required fields" });
 		}
 
 		// Calculate estimated calories burned based on exercise type and duration
@@ -199,7 +204,7 @@ router.post("/exercise/save", async (req, res) => {
 });
 
 // Get user's exercise sessions (with optional date filtering)
-router.get("/exercise/:userId", async (req, res) => {
+router.get("/exercise/:userId", requireSelf, async (req, res) => {
 	try {
 		const userId = parseInt(req.params.userId);
 		const { startDate, endDate, limit } = req.query;
@@ -233,7 +238,7 @@ router.get("/exercise/:userId", async (req, res) => {
 });
 
 // Get exercise statistics summary for user
-router.get("/exercise/:userId/stats", async (req, res) => {
+router.get("/exercise/:userId/stats", requireSelf, async (req, res) => {
 	try {
 		const userId = parseInt(req.params.userId);
 		const { days } = req.query;

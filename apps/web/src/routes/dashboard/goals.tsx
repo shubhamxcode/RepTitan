@@ -7,6 +7,7 @@ import { Target, TrendingUp, TrendingDown, Heart, CheckCircle2, User, Activity, 
 import { useState, useEffect, useRef } from "react";
 import { toast } from "sonner";
 import { API_ENDPOINTS, apiGet, apiPost } from "@/lib/api";
+import { useAuth } from "@/hooks/useAuth";
 
 export const Route = createFileRoute("/dashboard/goals")({
 	component: Goals,
@@ -91,12 +92,9 @@ function Goals() {
 	const [exerciseStats, setExerciseStats] = useState<ExerciseStats | null>(null);
 	const [exerciseStatsLoading, setExerciseStatsLoading] = useState(false);
 
-	// Gemini API Key for chatbot
-	const GEMINI_API_KEY = import.meta.env.GEMINI_API_KEY;
-
-	// For demo purposes, using userId = 1
-	// In production, get this from auth context/session
-	const userId = 1;
+	// Logged-in user (the server also derives the user from the JWT)
+	const { user } = useAuth();
+	const userId = user?.id;
 
 	const goalOptions = [
 		{
@@ -201,40 +199,17 @@ This will help you achieve your goals. Keep up the great work!"`;
 
 ${conversationHistory ? `Previous conversation:\n${conversationHistory}\n\n` : ""}User: ${textToSend}`;
 
-			// Call Gemini API v1 with gemini-2.0-flash model (free, publicly available)
-			const response = await fetch(
-				`https://generativelanguage.googleapis.com/v1/models/gemini-2.0-flash:generateContent?key=${GEMINI_API_KEY}`,
-				{
-					method: 'POST',
-					headers: {
-						'Content-Type': 'application/json',
-					},
-					body: JSON.stringify({
-						contents: [{
-							parts: [{ text: prompt }]
-						}],
-						generationConfig: {
-							temperature: 0.7,
-							topP: 1,
-							topK: 1,
-							maxOutputTokens: 2048,
-						}
-					}),
-				}
-			);
+			// Gemini is called from our backend (API key never reaches the browser)
+			const response = await apiPost(API_ENDPOINTS.AI.CHAT, { prompt });
 
 			if (!response.ok) {
-				const errorText = await response.text();
-				console.error('Gemini API Error:', response.status, errorText);
-				throw new Error(`API Error: ${response.status} ${response.statusText}`);
+				const err = await response.json().catch(() => ({}));
+				console.error('Chat API Error:', response.status, err);
+				throw new Error(err.error || `API Error: ${response.status}`);
 			}
 
 			const data = await response.json();
-
-			// Safe fallback handling for response structure
-			const text = data?.candidates?.[0]?.content?.parts?.[0]?.text ||
-				data?.candidates?.[0]?.output ||
-				"Sorry, I couldn't generate a response. Please try again.";
+			const text: string = data?.text || "Sorry, I couldn't generate a response. Please try again.";
 
 			const assistantMessage: ChatMessage = {
 				id: (Date.now() + 1).toString(),
@@ -261,6 +236,7 @@ ${conversationHistory ? `Previous conversation:\n${conversationHistory}\n\n` : "
 
 	// Load existing goal data on component mount
 	useEffect(() => {
+		if (!userId) return;
 		const loadExistingGoal = async () => {
 			setIsLoading(true);
 			try {
@@ -308,12 +284,12 @@ ${conversationHistory ? `Previous conversation:\n${conversationHistory}\n\n` : "
 		};
 
 		loadExistingGoal();
-	}, []);
+	}, [userId]);
 
 	// Load exercise stats when on step 3 (results page)
 	useEffect(() => {
 		const loadExerciseStats = async () => {
-			if (step !== 3) return;
+			if (step !== 3 || !userId) return;
 
 			setExerciseStatsLoading(true);
 			try {
@@ -330,7 +306,7 @@ ${conversationHistory ? `Previous conversation:\n${conversationHistory}\n\n` : "
 		};
 
 		loadExerciseStats();
-	}, [step]);
+	}, [step, userId]);
 
 	const handleSelectGoal = (goalId: GoalType) => {
 		setSelectedGoal(goalId);
@@ -342,7 +318,6 @@ ${conversationHistory ? `Previous conversation:\n${conversationHistory}\n\n` : "
 		setIsSaving(true);
 		try {
 			const response = await apiPost(API_ENDPOINTS.GOALS.SAVE, {
-				userId,
 				goal: selectedGoal,
 				gender: userData.gender,
 				age: parseInt(userData.age),

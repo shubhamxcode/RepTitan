@@ -1,70 +1,114 @@
 import { Router, type Router as ExpressRouter } from "express";
-import passport from "../config/passport.js";
-import dotenv from "dotenv";
+import bcrypt from "bcryptjs";
+import { z } from "zod";
+import prisma from "../db/index.js";
+import { requireAuth, signToken } from "../middleware/auth.js";
 
-dotenv.config();
 const router: ExpressRouter = Router();
 
-const LOCAL_FRONTEND = process.env.LocalHostUrl;
-const PRODUCTION_FRONTEND = process.env.VERCEL_URL;
-
-
-router.get("/google", (req, res, next) => {
-	const referer = req.get("Referer") || "";
-	const isFromLocalhost = referer.includes("localhost");
-	
-	(req.session as any).frontendURL = isFromLocalhost ? LOCAL_FRONTEND : PRODUCTION_FRONTEND;
-	
-	console.log("OAuth started from:", isFromLocalhost ? "localhost" : "production");
-	passport.authenticate("google", { scope: ["profile", "email"] })(req, res, next);
+const registerSchema = z.object({
+	name: z.string().trim().min(1).max(100),
+	email: z.string().trim().toLowerCase().email().max(255),
+	password: z.string().min(8).max(128),
+});
+const loginSchema = z.object({
+	email: z.string().trim().toLowerCase().email(),
+	password: z.string().min(1).max(128),
 });
 
-// Helper to get frontend URL from session or fallback
-const getFrontendURL = (req: any) => {
-	// Use stored URL from session, or detect from environment
-	const storedURL = req.session?.frontendURL;
-	if (storedURL) {
-		return storedURL;
+const publicUser = (u: { id: number; email: string; name: string; provider: string }) => ({
+	id: u.id,
+	email: u.email,
+	name: u.name,
+	provider: u.provider,
+});
+
+// Basic in-memory brute-force guard: 10 failed logins / 15 min per ip+email.
+const failures = new Map<string, { count: number; resetAt: number }>();
+const WINDOW_MS = 15 * 60 * 1000;
+const MAX_FAILURES = 10;
+const keyOf = (ip: string | undefined, email: string) => `${ip}|${email}`;
+const isBlocked = (key: string) => {
+	const f = failures.get(key);
+	if (!f) return false;
+	if (f.resetAt < Date.now()) {
+		failures.delete(key);
+		return false;
 	}
-	// Fallback based on NODE_ENV
-	return process.env.NODE_ENV === "production" ? PRODUCTION_FRONTEND : LOCAL_FRONTEND;
+	return f.count >= MAX_FAILURES;
+};
+const recordFailure = (key: string) => {
+	const f = failures.get(key);
+	if (!f || f.resetAt < Date.now()) {
+		failures.set(key, { count: 1, resetAt: Date.now() + WINDOW_MS });
+	} else {
+		f.count += 1;
+	}
 };
 
-
-router.get(
-	"/google/callback",
-	passport.authenticate("google", { failureRedirect: "/auth/login-failed" }),
-	(req, res) => {
-		// Successful authentication, redirect to the frontend user came from
-		const frontendURL = getFrontendURL(req);
-		console.log("OAuth success, redirecting to:", frontendURL);
-		res.redirect(`${frontendURL}/dashboard`);
+router.post("/register", async (req, res) => {
+	const parsed = registerSchema.safeParse(req.body);
+	if (!parsed.success) {
+		return res
+			.status(400)
+			.json({ error: "Name, a valid email and a password of 8+ characters are required" });
 	}
-);
-
-// Handle login failure
-router.get("/login-failed", (req, res) => {
-	const frontendURL = getFrontendURL(req);
-	res.redirect(`${frontendURL}/auth/Login?error=auth_failed`);
-});
-
-// Logout
-router.post("/logout", (req, res) => {
-	req.logout((err) => {
-		if (err) {
-			return res.status(500).json({ error: "Logout failed" });
+	const { name, email, password } = parsed.data;
+	try {
+		const existing = await prisma.user.findUnique({ where: { email } });
+		if (existing) {
+			return res.status(409).json({ error: "An account with this email already exists" });
 		}
-		res.json({ message: "Logged out successfully" });
-	});
-});
-
-// Get current user
-router.get("/user", (req, res) => {
-	if (req.isAuthenticated()) {
-		res.json(req.user);
-	} else {
-		res.status(401).json({ error: "Not authenticated" });
+		const user = await prisma.user.create({
+			data: { name, email, password: await bcrypt.hash(password, 12), provider: "local" },
+		});
+		res.status(201).json({ token: signToken(user.id), user: publicUser(user) });
+	} catch (error) {
+		console.error("Register error:", error);
+		res.status(500).json({ error: "Failed to register" });
 	}
 });
 
-export default router; 
+router.post("/login", async (req, res) => {
+	const parsed = loginSchema.safeParse(req.body);
+	if (!parsed.success) {
+		return res.status(400).json({ error: "Email and password are required" });
+	}
+	const { email, password } = parsed.data;
+	const key = keyOf(req.ip, email);
+	if (isBlocked(key)) {
+		return res.status(429).json({ error: "Too many attempts. Try again later." });
+	}
+	try {
+		const user = await prisma.user.findUnique({ where: { email } });
+		// Same response for unknown email / no password / wrong password.
+		const ok = user?.password ? await bcrypt.compare(password, user.password) : false;
+		if (!user || !ok) {
+			recordFailure(key);
+			return res.status(401).json({ error: "Invalid email or password" });
+		}
+		failures.delete(key);
+		res.json({ token: signToken(user.id), user: publicUser(user) });
+	} catch (error) {
+		console.error("Login error:", error);
+		res.status(500).json({ error: "Failed to log in" });
+	}
+});
+
+// Tokens are stateless; logout is handled by the client discarding the token.
+router.post("/logout", (_req, res) => {
+	res.json({ message: "Logged out successfully" });
+});
+
+router.get("/user", requireAuth, async (req, res) => {
+	try {
+		const user = await prisma.user.findUnique({ where: { id: req.userId! } });
+		if (!user) return res.status(401).json({ error: "Not authenticated" });
+		res.json(publicUser(user));
+	} catch (error) {
+		console.error("Fetch user error:", error);
+		res.status(500).json({ error: "Failed to fetch user" });
+	}
+});
+
+export default router;
