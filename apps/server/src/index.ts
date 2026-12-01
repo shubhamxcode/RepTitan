@@ -1,81 +1,46 @@
-import dotenv from "dotenv";
-import path from "path";
-import { fileURLToPath } from "url";
+import "./env.js"; // must stay first: loads .env before other modules read it
 import cors from "cors";
 import express from "express";
-import session from "express-session";
-import passport from "./config/passport.js";
 import authRouter from "./routers/auth.js";
 import goalsRouter from "./routers/goals.js";
-
-// Load environment variables
-// .env.local takes precedence over .env for local development
-const __dirname = path.dirname(fileURLToPath(import.meta.url)); // Load .env.local first (if exists)
-dotenv.config({ path: path.resolve(__dirname, "../.env") }); // Then load .env (won't override existing vars)
+import aiRouter from "./routers/ai.js";
+import { isProduction } from "./env.js";
 
 const app = express();
-const isProduction = process.env.NODE_ENV === "production";
 
 console.log("Server starting...");
 console.log("Environment:", process.env.NODE_ENV);
-console.log("Production Mode:", isProduction);
 
-// Trust proxy for secure cookies behind Render's proxy
 if (isProduction) {
+	// Behind Render's proxy — needed for correct req.ip (login rate limiting).
 	app.set("trust proxy", 1);
 }
 
-// CORS configuration - Allow both localhost and production Vercel
+// Allowed browser origins. Extend with CORS_ORIGINS="https://a.com,https://b.com".
 const ALLOWED_ORIGINS = [
-	"http://localhost:3001",          
+	"http://localhost:3001",
 	"https://rep-titan-web.vercel.app",
+	...(process.env.CORS_ORIGINS?.split(",").map((s) => s.trim()).filter(Boolean) ?? []),
 ];
 
 app.use(
 	cors({
 		origin: (origin, callback) => {
-			// Allow requests with no origin (mobile apps, curl, etc.)
-			if (!origin) return callback(null, true);
-			
-			if (ALLOWED_ORIGINS.includes(origin)) {
-				callback(null, true);
-			} else {
-				console.log("CORS blocked origin:", origin);
-				callback(new Error("Not allowed by CORS"));
-			}
+			// No Origin header (curl, mobile apps) → allow.
+			if (!origin || ALLOWED_ORIGINS.includes(origin)) return callback(null, true);
+			console.log("CORS blocked origin:", origin);
+			callback(null, false); // omit CORS headers; do not turn it into a 500
 		},
 		methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-		credentials: true,
 		allowedHeaders: ["Content-Type", "Authorization"],
 	}),
 );
 
-app.use(express.json());
+app.use(express.json({ limit: "100kb" }));
 
-// Session configuration with cross-domain cookie settings
-app.use(
-	session({
-		secret: process.env.SESSION_SECRET || "your-secret-key",
-		resave: false,
-		saveUninitialized: false,
-		proxy: isProduction, // Required for Heroku/Render/Vercel proxies
-		cookie: {
-			secure: isProduction, // HTTPS only in production
-			httpOnly: true,
-			maxAge: 24 * 60 * 60 * 1000, // 24 hours
-			sameSite: isProduction ? "none" : "lax", // Required for cross-domain
-			domain: isProduction ? undefined : undefined, // Let the browser handle domain (defaults to host)
-		},
-	})
-);
-
-// Initialize Passport
-app.use(passport.initialize());
-app.use(passport.session());
-
-// Routes
 app.use("/auth", authRouter);
 app.use("/goals", goalsRouter);
+app.use("/ai", aiRouter);
 
 app.get("/", (_req, res) => {
 	res.status(200).send("OK");

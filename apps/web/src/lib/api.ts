@@ -1,10 +1,12 @@
 /**
  * API Configuration
- * Centralized API URL management for connecting to the backend server
- * 
- * Automatically detects environment:
- * - localhost:3001 → uses localhost:3000 (local backend)
- * - rep-titan-web.vercel.app → uses reptitan-cxw5.onrender.com (Render backend)
+ * Centralized API URL management for connecting to the backend server.
+ *
+ * Auth is JWT based: the token is kept in localStorage and sent as
+ * `Authorization: Bearer <token>` (no cookies, so cross-domain just works).
+ *
+ * Backend URL: VITE_API_URL if set, otherwise localhost:3000 on localhost
+ * and the Render backend in production.
  */
 
 const PRODUCTION_API_URL = "https://reptitan-x7ib.onrender.com";
@@ -15,7 +17,34 @@ const isLocalhost = typeof window !== "undefined" &&
   (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
 
 // Use localhost:3000 for local dev, Render URL for production (Vercel)
-export const API_URL = isLocalhost ? LOCAL_API_URL : PRODUCTION_API_URL;
+export const API_URL: string =
+  (import.meta.env.VITE_API_URL as string | undefined) ||
+  (isLocalhost ? LOCAL_API_URL : PRODUCTION_API_URL);
+
+// ---- JWT token storage (wrapped: storage can be blocked/unavailable) ----
+const TOKEN_KEY = "reptitan_token";
+
+export const getToken = (): string | null => {
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+};
+export const setToken = (token: string) => {
+  try {
+    localStorage.setItem(TOKEN_KEY, token);
+  } catch {
+    /* ignore */
+  }
+};
+export const clearToken = () => {
+  try {
+    localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* ignore */
+  }
+};
 
 // Log API URL for debugging
 console.log("🔗 API URL configured:", API_URL, isLocalhost ? "(local)" : "(production)");
@@ -39,7 +68,12 @@ export const API_ENDPOINTS = {
   AUTH: {
     USER: getApiUrl("/auth/user"),
     LOGOUT: getApiUrl("/auth/logout"),
-    GOOGLE: getApiUrl("/auth/google"),
+    LOGIN: getApiUrl("/auth/login"),
+    REGISTER: getApiUrl("/auth/register"),
+  },
+  // AI chat (Gemini proxied through the backend)
+  AI: {
+    CHAT: getApiUrl("/ai/chat"),
   },
   // Goals endpoints
   GOALS: {
@@ -57,22 +91,23 @@ export const API_ENDPOINTS = {
 } as const;
 
 /**
- * API fetch wrapper with credentials included for cross-origin requests
- * Always use this for API calls to ensure cookies are sent
+ * API fetch wrapper that attaches the JWT as a Bearer token.
+ * Always use this for calls to the backend.
  */
 export async function apiFetch(
   url: string,
   options: RequestInit = {}
 ): Promise<Response> {
-  const defaultOptions: RequestInit = {
-    credentials: "include", // Always include cookies for cross-origin auth
+  const token = getToken();
+  const { headers, ...rest } = options;
+  return fetch(url, {
+    ...rest,
     headers: {
       "Content-Type": "application/json",
-      ...options.headers,
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...headers,
     },
-  };
-
-  return fetch(url, { ...defaultOptions, ...options });
+  });
 }
 
 /**

@@ -57,10 +57,6 @@ export const ExerciseTracker = ({ exerciseType }: ExerciseTrackerProps) => {
   >(undefined);
   const videoContainerRef = useRef<HTMLDivElement>(null);
 
-  // For demo purposes, using userId = 1
-  // In production, get this from auth context/session
-  const userId = 1;
-
   // Initialize detector based on exercise type
   useEffect(() => {
     switch (exerciseType) {
@@ -139,8 +135,8 @@ export const ExerciseTracker = ({ exerciseType }: ExerciseTrackerProps) => {
         ? (formQualityHistory.filter((f) => f).length / formQualityHistory.length) * 100
         : 0;
 
+      // The server takes the user from the JWT; no userId is sent.
       const response = await apiPost(API_ENDPOINTS.GOALS.EXERCISE.SAVE, {
-        userId,
         exerciseType,
         repsCompleted: stats.count,
         duration: sessionDuration,
