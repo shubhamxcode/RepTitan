@@ -5,12 +5,13 @@
  * Auth is JWT based: the token is kept in localStorage and sent as
  * `Authorization: Bearer <token>` (no cookies, so cross-domain just works).
  *
- * Backend URL: VITE_API_URL if set, otherwise localhost:3000 on localhost
- * and the Render backend in production.
+ * Backend URL: VITE_API_URL if set, otherwise localhost:3000/api on localhost
+ * and same-origin /api in production (Vercel serverless function).
  */
 
-const PRODUCTION_API_URL = "https://reptitan-x7ib.onrender.com";
-const LOCAL_API_URL = "http://localhost:3000";
+// Production: the API is served by the same Vercel project under /api (same origin).
+const PRODUCTION_API_URL = "/api";
+const LOCAL_API_URL = "http://localhost:3000/api";
 
 // Detect if running on localhost or production based on current URL
 const isLocalhost = typeof window !== "undefined" && 
